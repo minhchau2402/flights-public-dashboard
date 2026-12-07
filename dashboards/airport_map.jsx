@@ -21,15 +21,45 @@ const DARK_VARS = {
 };
 
 const METRICS = [
-  { id: "state_late_share", label: "Share of State Late Flights (%)" },
-  { id: "late_flight_count", label: "Total Late Arrivals (Count)" },
-  { id: "model_b_extra_catches", label: "Model B Extra Catches" },
+  {
+    id: "state_late_share",
+    label: "% of State's Late Flights (within-state share)",
+    desc: "Shows which airports drive the largest share of late arrivals inside each state.",
+  },
+  {
+    id: "late_flight_count",
+    label: "Total Late Arrivals (raw flight count)",
+    desc: "Highlights the highest-volume delay hubs across the entire US.",
+  },
+  {
+    id: "model_b_extra_catches",
+    label: "Model B Extra Catches (flights gained over Model A)",
+    desc: "Shows where adding taxi-out time catches the most additional late flights.",
+  },
 ];
+
+function downloadCsv(filename, rows) {
+  if (!rows || rows.length === 0) return;
+  const cols = Object.keys(rows[0]);
+  const esc = (v) => {
+    const s = v == null ? "" : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csv = [cols.join(","), ...rows.map((r) => cols.map((c) => esc(r[c])).join(","))].join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
 
 export default function Dashboard({ givens }) {
   const { rows, loading, error } = useQuery({ query: "airport_map", givens });
   const [mode, setMode] = useUrlState("view", "heatmap");
   const [metric, setMetric] = useState("state_late_share");
+  const [selectedAirport, setSelectedAirport] = useState(null);
   const mapRef = useRef(null);
 
   const mapped = (rows || [])
@@ -71,7 +101,8 @@ export default function Dashboard({ givens }) {
       "Rank in %{customdata[2]}: <b>#%{customdata[3]}</b> (<b>%{customdata[4]:.1%}</b> of %{customdata[2]} late flights)<br>" +
       "Scheduled flights: <b>%{customdata[5]:,}</b> · Late (15+ min): <b>%{customdata[6]:,}</b> (%{customdata[7]:.1%})<br>" +
       "Model B Recall: <b>%{customdata[8]:.1%}</b> vs. Model A %{customdata[9]:.1%} (<b>%{customdata[10]:+.1%}</b>)<br>" +
-      "Extra late arrivals caught by Model B: <b>+%{customdata[11]:,}</b><extra></extra>";
+      "Extra late arrivals caught by Model B: <b>+%{customdata[11]:,}</b><br>" +
+      "<i>Click marker to pin airport details below</i><extra></extra>";
 
     const stateLeaders = mapped.filter((r) => Number(r.state_late_rank) === 1);
 
@@ -101,9 +132,9 @@ export default function Dashboard({ givens }) {
           lon: lons,
           mode: "markers",
           marker: {
-            size: displayRows.map((r) => 5 + 9 * Math.sqrt(Math.max(0, Number(r[metric] ?? 0)) / maxWeight)),
+            size: displayRows.map((r) => 6 + 10 * Math.sqrt(Math.max(0, Number(r[metric] ?? 0)) / maxWeight)),
             color: displayRows.map((r) =>
-              Number(r.state_late_rank) === 1 ? "rgba(250, 204, 21, 0.85)" : "rgba(255, 255, 255, 0.14)"
+              Number(r.state_late_rank) === 1 ? "rgba(250, 204, 21, 0.88)" : "rgba(255, 255, 255, 0.16)"
             ),
           },
           customdata: buildCustom(displayRows),
@@ -196,8 +227,9 @@ export default function Dashboard({ givens }) {
     const centerLon = displayRows.length === 1 ? displayRows[0].lon : -96.2;
     const zoom = displayRows.length === 1 ? 6.5 : displayRows.length <= 15 ? 4.8 : 3.35;
 
+    const el = mapRef.current;
     Plotly.react(
-      mapRef.current,
+      el,
       traces,
       {
         paper_bgcolor: "#0b0f17",
@@ -216,12 +248,22 @@ export default function Dashboard({ givens }) {
       },
       { displaylogo: false, responsive: true, scrollZoom: true }
     );
+
+    const onClick = (ev) => {
+      const code = ev?.points?.[0]?.customdata?.[0];
+      if (!code) return;
+      const found = mapped.find((r) => r.origin === code);
+      if (found) setSelectedAirport(found);
+    };
+    el.removeAllListeners?.("plotly_click");
+    el.on?.("plotly_click", onClick);
   }, [rows, mode, metric]);
 
   const totalLate = mapped.reduce((s, r) => s + Number(r.late_flight_count ?? 0), 0);
   const topStateAirports = mapped
     .filter((r) => Number(r.state_late_rank) === 1)
     .sort((a, b) => Number(b.late_flight_count ?? 0) - Number(a.late_flight_count ?? 0));
+  const activeMetric = METRICS.find((m) => m.id === metric) || METRICS[0];
 
   return (
     <div
@@ -255,8 +297,8 @@ export default function Dashboard({ givens }) {
               Where each state&apos;s late flights concentrate
             </div>
             <div style={{ fontSize: "13px", color: "#94a3b8", marginTop: "3px" }}>
-              Gold dots mark the <strong style={{ color: "#fde047" }}>#1 airport in each state</strong> by late-arrival volume.{" "}
-              {displayRows.length.toLocaleString("en-US")} airports shown · {totalLate.toLocaleString("en-US")} late arrivals total.
+              Gold dots mark the <strong style={{ color: "#fde047" }}>#1 airport in each state</strong> by late-arrival volume. Click any airport to pin its stats ·{" "}
+              {displayRows.length.toLocaleString("en-US")} airports shown ({totalLate.toLocaleString("en-US")} late arrivals).
             </div>
           </div>
 
@@ -303,7 +345,7 @@ export default function Dashboard({ givens }) {
               <select
                 value={metric}
                 onChange={(e) => setMetric(e.target.value)}
-                aria-label="Heatmap weight metric"
+                aria-label="Heatmap metric"
                 style={{
                   background: "#0b0f17",
                   color: "#e2e8f0",
@@ -316,13 +358,37 @@ export default function Dashboard({ givens }) {
               >
                 {METRICS.map((m) => (
                   <option key={m.id} value={m.id}>
-                    Weight: {m.label}
+                    Heatmap: {m.label}
                   </option>
                 ))}
               </select>
             )}
+
+            <button
+              type="button"
+              onClick={() => downloadCsv("filtered_airports_delay_eval.csv", mapped)}
+              disabled={mapped.length === 0}
+              style={{
+                background: "#1e293b",
+                color: "#e2e8f0",
+                border: "1px solid #334155",
+                borderRadius: "8px",
+                padding: "6px 11px",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                cursor: mapped.length ? "pointer" : "not-allowed",
+              }}
+            >
+              Download CSV
+            </button>
           </div>
         </div>
+
+        {mode !== "top_state" && (
+          <div style={{ fontSize: "12px", color: "#94a3b8" }}>
+            <strong style={{ color: "#cbd5e1" }}>Active metric:</strong> {activeMetric.desc}
+          </div>
+        )}
 
         <div style={{ border: "1px solid #1e293b", borderRadius: "10px", background: "#0b0f17", padding: "4px" }}>
           <Controls />
@@ -342,17 +408,59 @@ export default function Dashboard({ givens }) {
           }}
         />
 
+        {selectedAirport && (
+          <div
+            style={{
+              background: "#0b0f17",
+              border: "1px solid #2563eb",
+              borderRadius: "10px",
+              padding: "12px 14px",
+              display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: "12px",
+            }}
+          >
+            <div>
+              <div style={{ fontSize: "14px", fontWeight: 700, color: "#f8fafc" }}>
+                <span style={{ color: "#fde047" }}>{selectedAirport.origin}</span> — {selectedAirport.origin_city} (Rank #{selectedAirport.state_late_rank} in {selectedAirport.origin_state} ·{" "}
+                {(Number(selectedAirport.state_late_share) * 100).toFixed(1)}% of state&apos;s late flights)
+              </div>
+              <div style={{ fontSize: "12.5px", color: "#cbd5e1", marginTop: "4px" }}>
+                Scheduled flights: <strong>{Number(selectedAirport.total_flights).toLocaleString("en-US")}</strong> · Late (15+ min):{" "}
+                <strong>{Number(selectedAirport.late_flight_count).toLocaleString("en-US")}</strong> ({(Number(selectedAirport.pct_late) * 100).toFixed(1)}%) · Model B Recall:{" "}
+                <strong style={{ color: "#60a5fa" }}>{(Number(selectedAirport.model_b_recall) * 100).toFixed(1)}%</strong> vs. Model A{" "}
+                <strong>{(Number(selectedAirport.model_a_recall) * 100).toFixed(1)}%</strong> (+
+                {(Number(selectedAirport.recall_gain) * 100).toFixed(1)} pts · +{Number(selectedAirport.model_b_extra_catches).toLocaleString("en-US")} extra caught) · Precision{" "}
+                <strong>{(Number(selectedAirport.model_b_precision) * 100).toFixed(1)}%</strong>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedAirport(null)}
+              style={{ background: "#1e293b", color: "#cbd5e1", border: "1px solid #334155", borderRadius: "6px", padding: "4px 10px", fontSize: "12px", cursor: "pointer" }}
+            >
+              Clear
+            </button>
+          </div>
+        )}
+
         {topStateAirports.length > 0 && (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: "8px", marginTop: "4px" }}>
             {topStateAirports.slice(0, 8).map((r) => (
-              <div
+              <button
                 key={`${r.origin_state}-${r.origin}`}
+                type="button"
+                onClick={() => setSelectedAirport(r)}
                 style={{
-                  background: "#0b0f17",
-                  border: "1px solid #1e293b",
+                  textAlign: "left",
+                  background: selectedAirport?.origin === r.origin ? "#1e293b" : "#0b0f17",
+                  border: selectedAirport?.origin === r.origin ? "1px solid #3b82f6" : "1px solid #1e293b",
                   borderRadius: "8px",
                   padding: "8px 10px",
                   fontSize: "12px",
+                  cursor: "pointer",
                 }}
               >
                 <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, color: "#f8fafc" }}>
@@ -364,7 +472,7 @@ export default function Dashboard({ givens }) {
                 <div style={{ color: "#94a3b8", marginTop: "2px" }}>
                   {Number(r.late_flight_count).toLocaleString("en-US")} late · Model B {(Number(r.model_b_recall) * 100).toFixed(1)}%
                 </div>
-              </div>
+              </button>
             ))}
           </div>
         )}

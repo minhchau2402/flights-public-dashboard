@@ -28,6 +28,23 @@ const fmtDeltaPts = (v, d = 1) => {
 };
 const fmtInt = (v) => (v == null ? "—" : Number(v).toLocaleString("en-US"));
 
+function downloadCsv(filename, rows) {
+  if (!rows || rows.length === 0) return;
+  const cols = Object.keys(rows[0]);
+  const esc = (v) => {
+    const s = v == null ? "" : String(v);
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const csv = [cols.join(","), ...rows.map((r) => cols.map((c) => esc(r[c])).join(","))].join("\n");
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 const DARK_AXIS = {
   labelColor: "#cbd5e1",
   titleColor: "#94a3b8",
@@ -180,6 +197,7 @@ const cardStyle = {
 function AirportHeatmapCard({ givens }) {
   const { rows, loading, error } = useQuery({ query: "map_airports", givens });
   const [mode, setMode] = useState("heatmap");
+  const [pinnedAirport, setPinnedAirport] = useState(null);
   const mapRef = useRef(null);
 
   const mapped = (rows || [])
@@ -218,7 +236,7 @@ function AirportHeatmapCard({ givens }) {
       "Rank in %{customdata[2]}: <b>#%{customdata[3]}</b> (<b>%{customdata[4]:.1%}</b> of %{customdata[2]} late flights)<br>" +
       "Flights: <b>%{customdata[5]:,}</b> · Late: <b>%{customdata[6]:,}</b> (%{customdata[7]:.1%})<br>" +
       "Model B Recall: <b>%{customdata[8]:.1%}</b> vs. A %{customdata[9]:.1%} (<b>%{customdata[10]:+.1%}</b>)<br>" +
-      "Extra catches: <b>+%{customdata[11]:,}</b><extra></extra>";
+      "Extra catches: <b>+%{customdata[11]:,}</b> · <i>Click to pin details</i><extra></extra>";
 
     const traces =
       mode === "heatmap"
@@ -319,8 +337,9 @@ function AirportHeatmapCard({ givens }) {
     const centerLon = showList.length === 1 ? showList[0].lon : -96.2;
     const zoom = showList.length === 1 ? 6.4 : showList.length <= 15 ? 4.6 : 3.25;
 
+    const el = mapRef.current;
     Plotly.react(
-      mapRef.current,
+      el,
       traces,
       {
         paper_bgcolor: "#0b0f17",
@@ -331,6 +350,15 @@ function AirportHeatmapCard({ givens }) {
       },
       { displaylogo: false, responsive: true, scrollZoom: true }
     );
+
+    const onClick = (ev) => {
+      const code = ev?.points?.[0]?.customdata?.[0];
+      if (!code) return;
+      const found = mapped.find((r) => r.origin === code);
+      if (found) setPinnedAirport(found);
+    };
+    el.removeAllListeners?.("plotly_click");
+    el.on?.("plotly_click", onClick);
   }, [rows, mode]);
 
   return (
@@ -341,7 +369,7 @@ function AirportHeatmapCard({ givens }) {
             Where each state&apos;s late arrivals &amp; Model B gains concentrate
           </div>
           <div style={{ fontSize: "12px", color: "#94a3b8", marginTop: "3px" }}>
-            Gold markers show the <strong style={{ color: "#fde047" }}>#1 airport in each state</strong> by late flights · Hover any airport for state rank, share, and Model B recall gain.
+            Heatmap weighted by <strong style={{ color: "#cbd5e1" }}>% of each state&apos;s late flights</strong> · Gold dots mark each state&apos;s <strong style={{ color: "#fde047" }}>#1 delay airport</strong> · Click any airport to pin stats.
           </div>
         </div>
 
@@ -378,61 +406,134 @@ function AirportHeatmapCard({ givens }) {
       {error && <div style={{ color: "#f87171", fontSize: "12.5px", fontFamily: "monospace" }}>{String(error)}</div>}
       {loading && !rows && <div style={{ color: "#94a3b8", fontSize: "13px" }}>Loading US airport map…</div>}
       <div ref={mapRef} style={{ height: "410px", width: "100%", borderRadius: "10px", overflow: "hidden", border: "1px solid #1e293b" }} />
+
+      {pinnedAirport && (
+        <div
+          style={{
+            marginTop: "10px",
+            background: "#0b0f17",
+            border: "1px solid #2563eb",
+            borderRadius: "10px",
+            padding: "10px 14px",
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "10px",
+          }}
+        >
+          <div style={{ fontSize: "12.5px", color: "#e2e8f0" }}>
+            <strong style={{ color: "#fde047" }}>{pinnedAirport.origin}</strong> ({pinnedAirport.origin_city}) ·{" "}
+            <strong>#{pinnedAirport.state_late_rank} in {pinnedAirport.origin_state}</strong> (
+            {fmtPct(pinnedAirport.state_late_share, 1)} of state&apos;s late flights) ·{" "}
+            <strong>{fmtInt(pinnedAirport.total_flights)}</strong> flights ·{" "}
+            <strong>{fmtPct(pinnedAirport.pct_late, 1)}</strong> late · Model B Recall{" "}
+            <strong style={{ color: "#60a5fa" }}>{fmtPct(pinnedAirport.model_b_recall, 1)}</strong> (
+            {fmtDeltaPts(pinnedAirport.recall_gain, 1)} vs. A, +{fmtInt(pinnedAirport.model_b_extra_catches)} caught)
+          </div>
+          <button
+            type="button"
+            onClick={() => setPinnedAirport(null)}
+            style={{ background: "#1e293b", color: "#cbd5e1", border: "1px solid #334155", borderRadius: "6px", padding: "3px 9px", fontSize: "12px", cursor: "pointer" }}
+          >
+            Clear
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
 function BusiestAirportsTable({ givens }) {
   const { rows, loading, error } = useQuery({ query: "top_airports", givens });
+  const [selected, setSelected] = useState(null);
+
   if (error) return <div style={{ color: "#f87171", fontSize: "12.5px", fontFamily: "monospace" }}>{String(error)}</div>;
   if (loading && !rows) return <div style={{ color: "#94a3b8", fontSize: "13px" }}>Loading airport breakdown…</div>;
   if (!rows || rows.length === 0) return <div style={{ color: "#94a3b8", fontSize: "13px" }}>No flights match the selected filters.</div>;
 
   return (
-    <div style={{ overflowX: "auto" }}>
-      <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
-        <thead>
-          <tr style={{ borderBottom: "1px solid #334155", color: "#94a3b8", textAlign: "left" }}>
-            <th style={{ padding: "8px 6px" }}>Airport</th>
-            <th style={{ padding: "8px 6px" }}>City</th>
-            <th style={{ padding: "8px 6px", textAlign: "right" }}>Flights (n)</th>
-            <th style={{ padding: "8px 6px", textAlign: "right" }}>Late Rate</th>
-            <th style={{ padding: "8px 6px", textAlign: "right" }}>Model B Recall</th>
-            <th style={{ padding: "8px 6px", textAlign: "right" }}>Gain vs A</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, i) => {
-            const gainPts = Number(r.recall_gain ?? 0) * 100;
-            return (
-              <tr key={r.origin || i} style={{ borderBottom: "1px solid #1e293b", background: i % 2 === 0 ? "#111827" : "#0f172a" }}>
-                <td style={{ padding: "7px 6px", fontWeight: 700, color: "#f8fafc" }}>{r.origin}</td>
-                <td style={{ padding: "7px 6px", color: "#94a3b8" }}>{r.origin_city}</td>
-                <td style={{ padding: "7px 6px", textAlign: "right", color: "#e2e8f0" }}>{fmtInt(r.total_flights)}</td>
-                <td style={{ padding: "7px 6px", textAlign: "right", color: "#cbd5e1" }}>{fmtPct(r.pct_late, 1)}</td>
-                <td style={{ padding: "7px 6px", textAlign: "right", fontWeight: 600, color: "#60a5fa" }}>{fmtPct(r.model_b_recall, 1)}</td>
-                <td style={{ padding: "7px 6px", textAlign: "right" }}>
-                  <span style={{ background: gainPts >= 4 ? "#1e3a8a" : "#1e293b", color: gainPts >= 4 ? "#93c5fd" : "#cbd5e1", padding: "2px 7px", borderRadius: "999px", fontWeight: 600 }}>
-                    +{gainPts.toFixed(1)} pts
-                  </span>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
+        <div style={{ fontSize: "12px", color: "#94a3b8" }}>
+          Top 10 busiest origin airports by scheduled volume (click a row for details)
+        </div>
+        <button
+          type="button"
+          onClick={() => downloadCsv("busiest_airports_eval.csv", rows)}
+          style={{ background: "#1e293b", color: "#cbd5e1", border: "1px solid #334155", borderRadius: "6px", padding: "4px 10px", fontSize: "11.5px", fontWeight: 600, cursor: "pointer" }}
+        >
+          Download CSV
+        </button>
+      </div>
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12.5px" }}>
+          <thead>
+            <tr style={{ borderBottom: "1px solid #334155", color: "#94a3b8", textAlign: "left" }}>
+              <th style={{ padding: "8px 6px" }}>Airport</th>
+              <th style={{ padding: "8px 6px" }}>City</th>
+              <th style={{ padding: "8px 6px", textAlign: "right" }}>Flights (n)</th>
+              <th style={{ padding: "8px 6px", textAlign: "right" }}>Late Rate</th>
+              <th style={{ padding: "8px 6px", textAlign: "right" }}>Model B Recall</th>
+              <th style={{ padding: "8px 6px", textAlign: "right" }}>Gain vs A</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r, i) => {
+              const gainPts = Number(r.recall_gain ?? 0) * 100;
+              const isSel = selected?.origin === r.origin;
+              return (
+                <tr
+                  key={r.origin || i}
+                  onClick={() => setSelected(isSel ? null : r)}
+                  style={{
+                    borderBottom: "1px solid #1e293b",
+                    background: isSel ? "#1e293b" : i % 2 === 0 ? "#111827" : "#0f172a",
+                    cursor: "pointer",
+                  }}
+                >
+                  <td style={{ padding: "7px 6px", fontWeight: 700, color: "#f8fafc" }}>{r.origin}</td>
+                  <td style={{ padding: "7px 6px", color: "#94a3b8" }}>{r.origin_city}</td>
+                  <td style={{ padding: "7px 6px", textAlign: "right", color: "#e2e8f0" }}>{fmtInt(r.total_flights)}</td>
+                  <td style={{ padding: "7px 6px", textAlign: "right", color: "#cbd5e1" }}>{fmtPct(r.pct_late, 1)}</td>
+                  <td style={{ padding: "7px 6px", textAlign: "right", fontWeight: 600, color: "#60a5fa" }}>{fmtPct(r.model_b_recall, 1)}</td>
+                  <td style={{ padding: "7px 6px", textAlign: "right" }}>
+                    <span style={{ background: gainPts >= 4 ? "#1e3a8a" : "#1e293b", color: gainPts >= 4 ? "#93c5fd" : "#cbd5e1", padding: "2px 7px", borderRadius: "999px", fontWeight: 600 }}>
+                      +{gainPts.toFixed(1)} pts
+                    </span>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {selected && (
+        <div style={{ marginTop: "8px", padding: "8px 10px", borderRadius: "8px", background: "#0b0f17", border: "1px solid #2563eb", fontSize: "12px", color: "#cbd5e1" }}>
+          <strong style={{ color: "#f8fafc" }}>{selected.origin}</strong> ({selected.origin_city}): Avg departure delay{" "}
+          <strong>{Number(selected.avg_dep_delay ?? 0).toFixed(1)} min</strong> · Cancellation rate{" "}
+          <strong>{fmtPct(selected.percent_cancelled, 2)}</strong> · Model B Recall{" "}
+          <strong style={{ color: "#60a5fa" }}>{fmtPct(selected.model_b_recall, 1)}</strong> ({fmtDeltaPts(selected.recall_gain, 1)} over Baseline Model A).
+        </div>
+      )}
     </div>
   );
 }
 
 export default function Dashboard({ givens }) {
   const { rows: kpiRows, loading: kpiLoading, error: kpiError } = useQuery({ query: "kpi_summary", givens });
+  const { rows: airlineRows } = useQuery({ query: "eval_airlines", givens });
   const k = kpiRows?.[0] || {};
   const busy = kpiLoading && !kpiRows;
+
+  const extraCatches = Number(k.model_b_extra_catches ?? 0);
+  const extraFp = Number(k.model_b_extra_fp ?? 0);
+  const catchRatio = extraFp > 0 ? (extraCatches / extraFp).toFixed(1) : "—";
 
   const kpis = [
     {
       label: "Model B Recall",
+      tip: "Recall = % of all actual late arrivals (15+ min) that the alert catches early. Higher recall means fewer surprise late arrivals for passengers.",
       value: busy ? "…" : fmtPct(k.model_b_recall, 1),
       delta: busy ? "" : `${fmtDeltaPts(k.recall_gain, 1)} vs. Model A (${fmtPct(k.model_a_recall, 1)})`,
       sub: `n = ${fmtInt(k.late_flight_count)} late arrivals`,
@@ -441,6 +542,7 @@ export default function Dashboard({ givens }) {
     },
     {
       label: "Model B Precision",
+      tip: "Precision = % of flagged flights that actually arrive 15+ min late. High precision means gate teams aren't wasting time on false alarms.",
       value: busy ? "…" : fmtPct(k.model_b_precision, 1),
       delta: busy ? "" : `${fmtDeltaPts(k.precision_diff, 1)} vs. Model A (${fmtPct(k.model_a_precision, 1)})`,
       sub: `n = ${fmtInt(k.model_b_alerts)} alerts · ${k.model_b_lift != null ? Number(k.model_b_lift).toFixed(2) : "—"}x lift`,
@@ -449,6 +551,7 @@ export default function Dashboard({ givens }) {
     },
     {
       label: "Model B F1 Score",
+      tip: "F1 Score = combined balance of Precision and Recall (0%–100%). A higher F1 means better overall alert quality without trading away accuracy.",
       value: busy ? "…" : fmtPct(k.model_b_f1, 1),
       delta: busy ? "" : `${fmtDeltaPts(k.f1_gain, 1)} vs. Model A (${fmtPct(k.model_a_f1, 1)})`,
       sub: `n = ${fmtInt(k.operated_flights)} operated flights`,
@@ -457,14 +560,16 @@ export default function Dashboard({ givens }) {
     },
     {
       label: "Extra Late Flights Caught",
+      tip: "False Positive Rate (FPR) = % of on-time flights mistakenly flagged. Moving from 5.8% to 6.3% FPR adds extra false alarms, weighed here against real late flights caught.",
       value: busy ? "…" : `+${fmtInt(k.model_b_extra_catches)}`,
-      delta: busy ? "" : `FPR: ${fmtPct(k.model_b_fpr, 1)} vs. ${fmtPct(k.model_a_fpr, 1)}`,
-      sub: "Proactive alerts gained by adding taxi-out",
+      delta: busy ? "" : `vs. +${fmtInt(extraFp)} false alarms (${catchRatio} catches / false alarm)`,
+      sub: `FPR: ${fmtPct(k.model_b_fpr, 1)} vs. ${fmtPct(k.model_a_fpr, 1)} (Model A)`,
       accent: "#f97316",
       positive: true,
     },
     {
       label: "DOT Late Arrival Rate",
+      tip: "Official U.S. DOT definition: flights arriving 15+ minutes after schedule. Overall rate includes cancelled flights in the denominator.",
       value: busy ? "…" : fmtPct(k.pct_late, 1),
       delta: busy ? "" : `${fmtPct(k.late_rate_operated, 1)} of operated flights`,
       sub: `n = ${fmtInt(k.total_flights)} scheduled flights`,
@@ -488,14 +593,35 @@ export default function Dashboard({ givens }) {
         gap: "16px",
       }}
     >
-      <div style={{ borderLeft: "4px solid #3b82f6", paddingLeft: "14px" }}>
-        <div style={{ fontSize: "21px", fontWeight: 700, color: "#f8fafc", letterSpacing: "-0.01em" }}>
-          Adding Tarmac Congestion Catches +3.9 pts More Late Arrivals With Nearly Identical Precision
+      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "space-between", alignItems: "flex-start", gap: "12px" }}>
+        <div style={{ borderLeft: "4px solid #3b82f6", paddingLeft: "14px", flex: "1 1 640px" }}>
+          <div style={{ fontSize: "21px", fontWeight: 700, color: "#f8fafc", letterSpacing: "-0.01em" }}>
+            Adding Tarmac Congestion Catches +3.9 pts More Late Arrivals With Nearly Identical Precision
+          </div>
+          <div style={{ fontSize: "13px", color: "#94a3b8", marginTop: "4px" }}>
+            <strong style={{ color: "#e2e8f0" }}>Why Model B wins:</strong> Standard alerts (<strong style={{ color: "#cbd5e1" }}>Model A</strong>) only flag flights leaving 15+ min late.{" "}
+            <strong style={{ color: "#60a5fa" }}>Model B</strong> also flags flights delayed 0–14 min at the gate once total ground + taxi-out time hits 42+ min — catching{" "}
+            <strong style={{ color: "#f8fafc" }}>{busy ? "…" : `+${fmtInt(extraCatches)}`}</strong> extra late arrivals at a cost of{" "}
+            <strong style={{ color: "#f8fafc" }}>{busy ? "…" : `+${fmtInt(extraFp)}`}</strong> false alarms ({catchRatio} real catches per extra false alert).
+          </div>
         </div>
-        <div style={{ fontSize: "13px", color: "#94a3b8", marginTop: "4px" }}>
-          Comparing <strong style={{ color: "#e2e8f0" }}>Baseline Model A</strong> (dep_delay &ge; 15 min) vs.{" "}
-          <strong style={{ color: "#e2e8f0" }}>Model B</strong> (dep_delay &ge; 15 min or dep_delay &ge; 0 with dep_delay + taxi_out &ge; 42 min) for gate &amp; rebooking alerts.
-        </div>
+        <button
+          type="button"
+          onClick={() => downloadCsv("airline_model_evaluation.csv", airlineRows)}
+          disabled={!airlineRows || airlineRows.length === 0}
+          style={{
+            background: "#1e293b",
+            color: "#e2e8f0",
+            border: "1px solid #334155",
+            borderRadius: "8px",
+            padding: "8px 13px",
+            fontSize: "12.5px",
+            fontWeight: 600,
+            cursor: airlineRows?.length ? "pointer" : "not-allowed",
+          }}
+        >
+          Download Filtered Airline CSV
+        </button>
       </div>
 
       <div style={{ border: "1px solid #1e293b", borderRadius: "10px", background: "#111827", padding: "4px" }}>
@@ -508,11 +634,35 @@ export default function Dashboard({ givens }) {
         </div>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "12px" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(215px, 1fr))", gap: "12px" }}>
         {kpis.map((item) => (
-          <div key={item.label} style={{ ...cardStyle, borderTop: `3px solid ${item.accent}`, padding: "14px 16px" }}>
-            <div style={{ fontSize: "11.5px", fontWeight: 700, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-              {item.label}
+          <div
+            key={item.label}
+            title={item.tip}
+            style={{ ...cardStyle, borderTop: `3px solid ${item.accent}`, padding: "14px 16px" }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
+              <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#94a3b8", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                {item.label}
+              </span>
+              <span
+                title={item.tip}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  width: "16px",
+                  height: "16px",
+                  borderRadius: "999px",
+                  border: "1px solid #475569",
+                  color: "#94a3b8",
+                  fontSize: "10.5px",
+                  fontWeight: 700,
+                  cursor: "help",
+                }}
+              >
+                ?
+              </span>
             </div>
             <div style={{ fontSize: "26px", fontWeight: 700, color: "#f8fafc", marginTop: "4px" }}>
               {item.value}
@@ -563,9 +713,6 @@ export default function Dashboard({ givens }) {
         <div style={cardStyle}>
           <div style={{ fontSize: "15px", fontWeight: 700, color: "#f8fafc" }}>
             Congested Hub Airports See the Highest Alert Recall Lift Under Model B
-          </div>
-          <div style={{ fontSize: "12px", color: "#94a3b8", margin: "3px 0 10px" }}>
-            Top 10 busiest origin airports by scheduled volume (n)
           </div>
           <BusiestAirportsTable givens={givens} />
         </div>

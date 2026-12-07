@@ -60,6 +60,7 @@ query: kpi_summary is flights -> {
     model_a_fpr
     model_b_fpr
     model_b_extra_catches
+    model_b_extra_fp
     model_b_lift
 }
 

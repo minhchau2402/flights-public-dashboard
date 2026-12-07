@@ -173,6 +173,10 @@ source: flights is flights_table include {
     # label="Extra Late Flights Caught (Model B vs A)" number="#,##0"
     model_b_extra_catches is model_b_tp - model_a_tp
 
+    #" Extra false-positive alerts triggered by Model B compared to Baseline Model A.
+    # label="Extra False Alarms (Model B vs A)" number="#,##0"
+    model_b_extra_fp is (model_b_alerts - model_b_tp) - (model_a_alerts - model_a_tp)
+
     #" Precision of Baseline Model A: share of flagged non-cancelled flights that actually arrived 15+ min late.
     # label="Model A Precision" percent
     model_a_precision is model_a_tp / model_a_alerts
