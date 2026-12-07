@@ -1,0 +1,19 @@
+{
+  "name": "flights-dashboard",
+  "version": "1.0.0",
+  "description": "- **Name:** US Domestic Flights Sample (`my_data_zstd.parquet`)\r - **Source:** [chautran24134/flights_sample on Hugging Face](https://huggingface.co/datasets/chautran24134/flights_sample/resolve/main/my_data_zstd.parquet)\r - **What one row represents:** One scheduled US domestic commercial flight (500,000 flights spanning January 2025 through August 2026), including carrier, origin/destination airports, distance, departure/arrival delays, delay causes, cancellations, and diversions.",
+  "main": "index.js",
+  "directories": {
+    "doc": "docs"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "plotly.js-dist-min": "^4.3.1"
+  }
+}

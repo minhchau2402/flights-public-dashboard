@@ -1,0 +1,12 @@
+##! experimental.givens
+import "../flights.malloy"
+
+#" Plotly comparison view: Model A vs. Model B late-arrival recall across airlines.
+# artifact { title="Airline Model Evaluation (Plotly)" }
+query: eval_plotly is flights -> model_eval_by_airline + {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    airline ~ $AIRLINE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+}

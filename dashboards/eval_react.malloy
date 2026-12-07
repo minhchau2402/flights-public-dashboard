@@ -1,0 +1,12 @@
+##! experimental.givens
+import "../flights.malloy"
+
+#" Hand-built React comparison view: Model A vs. Model B late-arrival recall across airlines.
+# artifact { title="Airline Model Evaluation (React)" }
+query: eval_react is flights -> model_eval_by_airline + {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    airline ~ $AIRLINE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+}

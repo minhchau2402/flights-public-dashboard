@@ -1,0 +1,12 @@
+##! experimental.givens
+import "../flights.malloy"
+
+#" Where delays and Model B alert gains happen across all 357 US origin airports.
+# artifact { title="Where Delays Happen (Airport Map)" }
+query: airport_map is flights -> airport_map_summary + {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    airline ~ $AIRLINE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+}

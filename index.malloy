@@ -1,0 +1,4 @@
+##" US domestic flights semantic model (500,000 flights, Jan 2025 – Aug 2026) comparing Baseline Model A (departure delay >= 15 min) against Model B (departure + tarmac congestion rule) for late-arrival risk alerting.
+
+import { flights } from "./flights.malloy"
+export { flights }

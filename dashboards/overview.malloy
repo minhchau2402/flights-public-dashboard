@@ -1,0 +1,104 @@
+##! experimental.givens
+import "../flights.malloy"
+
+#" Model A (dep_delay >= 15) vs. Model B (departure + tarmac congestion) evaluation dashboard across airlines, distance bands, months, and hubs.
+# artifact { title="Late-Arrival Alert Model Evaluation" } dashboard { columns=6 }
+query: overview is flights -> {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    airline ~ $AIRLINE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+
+  # colspan=2
+  aggregate:
+    operated_flights
+    late_rate_operated
+    model_a_recall
+    model_b_recall
+    recall_gain
+    model_b_precision
+    model_b_f1
+    f1_gain
+    model_b_extra_catches
+
+  # colspan=3
+  nest:
+    # break label="Model A vs Model B by Airline"
+    model_eval_by_airline
+    # label="Model A vs Model B by Distance"
+    model_eval_by_distance
+    # label="Monthly Recall Trend"
+    model_eval_by_month
+    # label="Busiest Origin Airports"
+    busiest_airport
+}
+
+query: kpi_summary is flights -> {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    airline ~ $AIRLINE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+  aggregate:
+    total_flights
+    operated_flights
+    late_flight_count
+    pct_late
+    late_rate_operated
+    model_a_alerts
+    model_b_alerts
+    model_a_recall
+    model_b_recall
+    recall_gain
+    model_a_precision
+    model_b_precision
+    precision_diff
+    model_a_f1
+    model_b_f1
+    f1_gain
+    model_a_fpr
+    model_b_fpr
+    model_b_extra_catches
+    model_b_lift
+}
+
+query: eval_airlines is flights -> model_eval_by_airline + {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    airline ~ $AIRLINE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+}
+
+query: eval_distance is flights -> model_eval_by_distance + {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    airline ~ $AIRLINE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+}
+
+query: eval_month is flights -> model_eval_by_month + {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    airline ~ $AIRLINE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+}
+
+query: top_airports is flights -> busiest_airport + {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    airline ~ $AIRLINE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+}
+
+query: map_airports is flights -> airport_map_summary + {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    airline ~ $AIRLINE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+}

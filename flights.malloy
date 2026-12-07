@@ -1,0 +1,387 @@
+##! experimental.access_modifiers
+##! experimental.givens
+
+#" Raw US domestic flight sample table (500,000 flights from Jan 2025 to Aug 2026); use the flights source for governed metrics.
+source: flights_table is duckdb.table('docs/flights.parquet')
+
+#" One row per scheduled US domestic flight: on-time performance, delay causes, and departure-alert rule evaluation (Model A vs. Model B).
+#(agent) Grain: one row per scheduled US domestic flight (500,000 rows, Jan 2025 – Aug 2026). Never invent custom delay or accuracy formulas; always use the predefined measures.
+#(agent) "Late" always means arrived 15+ minutes after schedule on a non-cancelled flight (is_late, U.S. DOT definition). Use pct_late (which keeps cancelled flights in the denominator) for overall late share, and late_rate_operated for the operated-flight base rate.
+#(agent) Model A (Baseline) flags operated flights with dep_delay >= 15 (model_a_flagged). Model B (Departure + Tarmac Congestion) flags operated flights with dep_delay >= 15 or (dep_delay >= 0 and dep_delay + taxi_out >= 42) (model_b_flagged). Evaluate both using model_a_precision, model_a_recall, model_a_f1, model_b_precision, model_b_recall, model_b_f1, recall_gain, and f1_gain, which exclude cancelled flights.
+source: flights is flights_table include {
+  public: *
+  internal:
+    arr_delay, dep_delay, cancelled, diverted, taxi_out, taxi_in,
+    wheels_off, wheels_on, dep_time, arr_time, sched_dep_time, sched_arr_time,
+    actual_elapsed_time, sched_elapsed_time, air_time,
+    carrier_delay, weather_delay, nas_delay, security_delay, late_aircraft_delay,
+    arr_del15, dep_del15, cancellation_code, _distance, _year, _month
+} extend {
+  public dimension:
+    #" Great-circle flight distance in miles.
+    # label="Distance (mi)"
+    distance_miles is _distance
+
+    #" Actual gate-to-gate flight duration in minutes.
+    # label="Actual Duration (min)"
+    actual_duration is actual_elapsed_time
+
+    #" Scheduled gate-to-gate flight duration in minutes.
+    # label="Scheduled Duration (min)"
+    sched_duration is sched_elapsed_time
+
+    #" True when the scheduled flight was cancelled.
+    # label="Cancelled"
+    is_cancelled is cancelled = 1
+
+    #" True when the operated flight was diverted.
+    # label="Diverted"
+    is_diverted is diverted = 1
+
+    #" True when a non-cancelled flight arrived 15 or more minutes after schedule (U.S. DOT definition).
+    # label="Late Arrival (15+ min)"
+    is_late is cancelled = 0 and arr_delay >= 15
+
+    #" Baseline Model A alert: true when a non-cancelled flight departed 15 or more minutes late.
+    # label="Model A Flagged"
+    model_a_flagged is cancelled = 0 and dep_delay >= 15
+
+    #" Proposed Model B alert: true when a non-cancelled flight departed 15+ min late, or departed 0–14 min late with combined departure delay plus taxi-out >= 42 min.
+    # label="Model B Flagged"
+    model_b_flagged is cancelled = 0 and (dep_delay >= 15 or (dep_delay >= 0 and dep_delay + taxi_out >= 42))
+
+    #" True when carrier-caused delay minutes > 0.
+    # label="Carrier Delay"
+    delay_by_carrier is carrier_delay > 0
+
+    #" True when weather-caused delay minutes > 0.
+    # label="Weather Delay"
+    delay_by_weather is weather_delay > 0
+
+    #" True when late-arriving-aircraft delay minutes > 0.
+    # label="Late Aircraft Delay"
+    delay_late_aircraft is late_aircraft_delay > 0
+
+    #" True when National Airspace System (NAS) delay minutes > 0.
+    # label="NAS Delay"
+    delay_by_nas is nas_delay > 0
+
+    #" Origin city to destination city route label.
+    # label="Route"
+    route is concat(origin_city, ' -> ', dest_city)
+
+    #" Calendar month of the scheduled flight.
+    # label="Month"
+    mth is flight_date.month
+
+    #" Flight distance bucket: under 500, 500–1,499, 1,500–2,999, or 3,000+ miles.
+    # label="Distance Band"
+    distance_band is _distance ?
+      pick '1 · under 500 mi' when < 500
+      pick '2 · 500–1,499 mi' when < 1500
+      pick '3 · 1,500–2,999 mi' when < 3000
+      else '4 · 3,000+ mi'
+
+    #" Day of week category: Weekday (Mon–Fri, 1–5) vs. Weekend (Sat–Sun, 6–7).
+    # label="Day Type"
+    day_type is day_of_week ?
+      pick 'Weekend' when >= 6
+      else 'Weekday'
+
+  public measure:
+    #" Total number of scheduled flights, including cancelled and diverted flights.
+    # label="Total Scheduled Flights" number="#,##0"
+    total_flights is count()
+
+    #" Number of non-cancelled flights actually operated.
+    # label="Operated Flights (n)" number="#,##0"
+    operated_flights is count() { where: not is_cancelled }
+
+    #" Number of non-cancelled flights arriving 15 or more minutes after schedule.
+    # label="Late Flights (15+ min)" number="#,##0"
+    late_flight_count is count() { where: is_late }
+
+    #" Share of all scheduled flights (cancelled included) arriving 15+ minutes late.
+    # label="Late Arrival Rate (All Scheduled)" percent
+    pct_late is late_flight_count / total_flights
+
+    #" Share of non-cancelled operated flights arriving 15+ minutes late (classification base rate).
+    # label="Operated Late Rate (Base Rate)" percent
+    late_rate_operated is late_flight_count / operated_flights
+
+    #" Mean arrival delay in minutes over flights that arrived (negative = early).
+    # label="Avg Arrival Delay (min)" number="0.0"
+    avg_arr_delay is arr_delay.avg()
+
+    #" Mean departure delay in minutes over flights that departed.
+    # label="Avg Departure Delay (min)" number="0.0"
+    avg_dep_delay is dep_delay.avg()
+
+    #" Mean taxi-out duration in minutes from gate pushback to wheels-off.
+    # label="Avg Taxi-Out (min)" number="0.0"
+    avg_taxi_out is taxi_out.avg()
+
+    #" Total number of cancelled flights.
+    # label="Cancelled Flights" number="#,##0"
+    total_cancelled is count() { where: is_cancelled }
+
+    #" Share of all scheduled flights that were cancelled.
+    # label="Cancellation Rate" percent
+    percent_cancelled is total_cancelled / total_flights
+
+    #" Total number of diverted flights.
+    # label="Diverted Flights" number="#,##0"
+    flights_divert is count() { where: is_diverted }
+
+    #" Share of all scheduled flights that were diverted.
+    # label="Diversion Rate" percent
+    percent_divert is flights_divert / total_flights
+
+    #" Share of all scheduled flights experiencing carrier delay (> 0 min).
+    # label="Carrier Delay %" percent
+    percent_carrier is count() { where: delay_by_carrier } / total_flights
+
+    #" Share of all scheduled flights experiencing weather delay (> 0 min).
+    # label="Weather Delay %" percent
+    percent_weather is count() { where: delay_by_weather } / total_flights
+
+    #" Share of all scheduled flights experiencing late-aircraft delay (> 0 min).
+    # label="Late Aircraft %" percent
+    percent_aircraft is count() { where: delay_late_aircraft } / total_flights
+
+    #" Share of all scheduled flights experiencing NAS/airspace delay (> 0 min).
+    # label="NAS Delay %" percent
+    percent_nas is count() { where: delay_by_nas } / total_flights
+
+    #" Number of operated flights flagged by Baseline Model A (dep_delay >= 15).
+    # label="Model A Alerts" number="#,##0"
+    model_a_alerts is count() { where: model_a_flagged }
+
+    #" Number of operated flights flagged by Model B (dep_delay >= 15 or dep_delay >= 0 with dep_delay + taxi_out >= 42).
+    # label="Model B Alerts" number="#,##0"
+    model_b_alerts is count() { where: model_b_flagged }
+
+    #" True positive count for Baseline Model A: flagged flights that arrived 15+ minutes late.
+    # label="Model A True Positives" number="#,##0"
+    model_a_tp is count() { where: model_a_flagged and is_late }
+
+    #" True positive count for Model B: flagged flights that arrived 15+ minutes late.
+    # label="Model B True Positives" number="#,##0"
+    model_b_tp is count() { where: model_b_flagged and is_late }
+
+    #" Extra true late arrivals caught by Model B compared to Baseline Model A.
+    # label="Extra Late Flights Caught (Model B vs A)" number="#,##0"
+    model_b_extra_catches is model_b_tp - model_a_tp
+
+    #" Precision of Baseline Model A: share of flagged non-cancelled flights that actually arrived 15+ min late.
+    # label="Model A Precision" percent
+    model_a_precision is model_a_tp / model_a_alerts
+
+    #" Recall of Baseline Model A: share of all non-cancelled 15+ min late arrivals caught by Model A.
+    # label="Model A Recall" percent
+    model_a_recall is model_a_tp / late_flight_count
+
+    #" F1 score of Baseline Model A: harmonic mean of Model A precision and recall.
+    # label="Model A F1" percent
+    model_a_f1 is (2 * model_a_precision * model_a_recall) / (model_a_precision + model_a_recall)
+
+    #" False positive rate of Baseline Model A: share of on-time operated flights falsely flagged by Model A.
+    # label="Model A False Positive Rate" percent
+    model_a_fpr is count() { where: model_a_flagged and not is_late } / count() { where: not is_cancelled and not is_late }
+
+    #" Precision of Model B: share of Model B flagged non-cancelled flights that actually arrived 15+ min late.
+    # label="Model B Precision" percent
+    model_b_precision is model_b_tp / model_b_alerts
+
+    #" Recall of Model B: share of all non-cancelled 15+ min late arrivals caught by Model B.
+    # label="Model B Recall" percent
+    model_b_recall is model_b_tp / late_flight_count
+
+    #" F1 score of Model B: harmonic mean of Model B precision and recall.
+    # label="Model B F1" percent
+    model_b_f1 is (2 * model_b_precision * model_b_recall) / (model_b_precision + model_b_recall)
+
+    #" False positive rate of Model B: share of on-time operated flights falsely flagged by Model B.
+    # label="Model B False Positive Rate" percent
+    model_b_fpr is count() { where: model_b_flagged and not is_late } / count() { where: not is_cancelled and not is_late }
+
+    #" Recall gain of Model B over Baseline Model A (model_b_recall minus model_a_recall).
+    # label="Recall Gain (Model B - A)" percent
+    recall_gain is model_b_recall - model_a_recall
+
+    #" Precision difference between Model B and Baseline Model A (model_b_precision minus model_a_precision).
+    # label="Precision Delta (Model B - A)" percent
+    precision_diff is model_b_precision - model_a_precision
+
+    #" F1 score gain of Model B over Baseline Model A (model_b_f1 minus model_a_f1).
+    # label="F1 Gain (Model B - A)" percent
+    f1_gain is model_b_f1 - model_a_f1
+
+    #" Precision lift of Model B over the operated-flight late base rate (model_b_precision / late_rate_operated).
+    # label="Model B Lift" number="0.00"
+    model_b_lift is model_b_precision / late_rate_operated
+
+    #" Share of all late flights in the airport's origin state occurring at this airport.
+    # label="Share of State Late Flights" percent
+    state_late_share is late_flight_count / all(late_flight_count, origin, origin_city)
+
+  #" Late arrival rate and flight volume by airline, sorted from highest late rate to lowest.
+  # bar_chart { x=airline y=pct_late }
+  public view: late_by_airline is {
+    group_by:
+      # label="Airline"
+      airline
+    aggregate: pct_late, total_flights
+    order_by: pct_late desc
+    limit: 14
+  }
+
+  #" Model A vs. Model B recall, precision, F1, and recall gain by airline with sample size and benchmark comparison.
+  public view: model_eval_by_airline is {
+    group_by:
+      # label="Airline"
+      airline
+    aggregate:
+      operated_flights
+      late_flight_count
+      late_rate_operated
+      model_a_recall
+      model_b_recall
+      recall_gain
+      model_a_precision
+      model_b_precision
+      precision_diff
+      model_a_f1
+      model_b_f1
+      f1_gain
+      model_b_extra_catches
+      vs_avg_b_recall is model_b_recall - all(model_b_recall)
+    order_by: recall_gain desc
+    limit: 14
+  }
+
+  #" Model A vs. Model B precision, recall, and F1 by flight distance band.
+  public view: model_eval_by_distance is {
+    group_by: distance_band
+    aggregate:
+      operated_flights
+      late_flight_count
+      model_a_recall
+      model_b_recall
+      recall_gain
+      model_a_precision
+      model_b_precision
+      model_a_f1
+      model_b_f1
+      f1_gain
+    order_by: distance_band asc
+  }
+
+  #" Monthly trend of Model A vs. Model B recall and F1 across Jan 2025 – Aug 2026.
+  public view: model_eval_by_month is {
+    group_by: mth
+    aggregate:
+      operated_flights
+      late_rate_operated
+      model_a_recall
+      model_b_recall
+      recall_gain
+      model_a_f1
+      model_b_f1
+    order_by: mth asc
+  }
+
+  #" Monthly share of flights delayed by carrier, late aircraft, NAS, and weather causes.
+  # line_chart { x=mth y=['percent_carrier', 'percent_aircraft', 'percent_nas', 'percent_weather'] }
+  public view: delay_causes_month is {
+    group_by: mth
+    aggregate:
+      percent_carrier
+      percent_aircraft
+      percent_nas
+      percent_weather
+    order_by: mth asc
+  }
+
+  #" Diversion rate and diverted flight counts across the four distance bands.
+  # bar_chart { x=distance_band y=percent_divert }
+  public view: diversion_vs_distance is {
+    group_by: distance_band
+    aggregate: percent_divert, flights_divert, total_flights
+    order_by: distance_band asc
+  }
+
+  #" Top 10 busiest origin airports with volume, average departure delay, late arrival rate, and cancellation rate.
+  public view: busiest_airport is {
+    group_by:
+      # label="Airport"
+      origin
+      # label="Origin City"
+      origin_city
+    aggregate: total_flights, avg_dep_delay, pct_late, percent_cancelled, model_b_recall, recall_gain
+    order_by: total_flights desc
+    limit: 10
+  }
+
+  #" Origin airport summary (all 357 airports) with flight counts, late-arrival rates, within-state rank, and Model A vs. Model B metrics for map visualization.
+  public view: airport_map_summary is {
+    group_by:
+      # label="Airport"
+      origin
+      # label="Origin City"
+      origin_city
+      # label="Origin State"
+      origin_state
+    aggregate:
+      total_flights
+      operated_flights
+      late_flight_count
+      pct_late
+      avg_dep_delay
+      model_a_recall
+      model_b_recall
+      recall_gain
+      model_b_precision
+      model_b_extra_catches
+      state_late_share
+    calculate:
+      state_late_rank is rank() { partition_by: origin_state order_by: late_flight_count desc }
+    order_by: late_flight_count desc
+    limit: 500
+  }
+}
+
+given:
+  # label="Origin State" control=select suggest { query=state_suggest dimension=origin_state }
+  ORIGIN_STATE :: filter<string> is f''
+
+  # label="Airlines" control=multiselect suggest { query=airline_suggest dimension=airline }
+  AIRLINE :: filter<string> is f''
+
+  # label="Flight Distance (mi)" range_min=0 range_max=5100
+  DISTANCE_RANGE :: filter<number> is f''
+
+  # label="Flight Date"
+  FLIGHT_PERIOD :: filter<date> is f''
+
+query: state_suggest is flights -> {
+  where:
+    airline ~ $AIRLINE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+  group_by: origin_state
+  aggregate: total_flights
+  order_by: total_flights desc
+  limit: 100
+}
+
+query: airline_suggest is flights -> {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    distance_miles ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+  group_by: airline
+  aggregate: total_flights
+  order_by: total_flights desc
+  limit: 50
+}

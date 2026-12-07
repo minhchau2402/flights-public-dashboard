@@ -1,0 +1,155 @@
+##! experimental.givens
+
+#" US domestic flight sample (500,000 flights from Jan 2025 to Aug 2026) with delays, cancellations, diversions, and routes.
+source: flights is duckdb.table('docs/flights.parquet') extend {
+  rename:
+    actual_duration is actual_elapsed_time
+    sched_duration is sched_elapsed_time
+
+  dimension:
+    # label="Arrival Delayed"
+    delay is arr_delay > 0
+    # label="Carrier Delay"
+    delay_by_carrier is carrier_delay > 0
+    # label="Weather Delay"
+    delay_by_weather is weather_delay > 0
+    # label="Late Aircraft Delay"
+    delay_late_aircraft is late_aircraft_delay > 0
+    # label="NAS Delay"
+    delay_by_nas is nas_delay > 0
+    # label="Route"
+    route is concat(origin_city, ' -> ', dest_city)
+    # label="Month"
+    mth is flight_date.month
+    # label="Distance Band"
+    distance_band is _distance ?
+      pick '1 · under 500 mi' when < 500
+      pick '2 · 500–1,499 mi' when < 1500
+      pick '3 · 1,500–2,999 mi' when < 3000
+      else '4 · 3,000+ mi'
+    # label="Day Type"
+    day_type is day_of_week ?
+      pick 'Weekend' when >= 6
+      else 'Weekday'
+
+  measure:
+    # label="Total Flights" number="#,##0"
+    total_flights is count()
+    # label="Late Flights" number="#,##0"
+    total_flights_late is count() { where: arr_delay > 0 }
+    # label="Avg Arrival Delay (min)" number="0.0"
+    avg_arr_delay is arr_delay.avg()
+    # label="Late Arrival Rate" percent
+    arr_late is count() { where: arr_delay > 0 } / count()
+
+    # label="Carrier Delay Flights" number="#,##0"
+    flights_carrier_delay is count() { where: carrier_delay > 0 }
+    # label="Weather Delay Flights" number="#,##0"
+    flights_weather_delay is count() { where: weather_delay > 0 }
+    # label="Late Aircraft Flights" number="#,##0"
+    flights_late_aircraft is count() { where: late_aircraft_delay > 0 }
+    # label="NAS Delay Flights" number="#,##0"
+    flights_nas_delay is count() { where: nas_delay > 0 }
+
+    # label="Carrier Delay %" percent
+    percent_carrier is count() { where: carrier_delay > 0 } / count()
+    # label="Weather Delay %" percent
+    percent_weather is count() { where: weather_delay > 0 } / count()
+    # label="Late Aircraft %" percent
+    percent_aircraft is count() { where: late_aircraft_delay > 0 } / count()
+    # label="NAS Delay %" percent
+    percent_nas is count() { where: nas_delay > 0 } / count()
+
+    # label="Longest Distance (mi)" number="#,##0"
+    longest_distance is _distance.max()
+    # label="Avg Duration (min)" number="0.0"
+    avg_duration is actual_duration.avg()
+    # label="Avg Departure Delay (min)" number="0.0"
+    avg_dep_delay is dep_delay.avg()
+
+    # label="Diverted Flights" number="#,##0"
+    flights_divert is count() { where: diverted = 1 }
+    # label="Diversion Rate" percent
+    percent_divert is count() { where: diverted = 1 } / count()
+
+    # label="Cancelled Flights" number="#,##0"
+    total_cancelled is count() { where: cancelled = 1 }
+    # label="Cancellation Rate" percent
+    percent_cancelled is total_cancelled / total_flights
+    # label="Airline Airport Share" percent
+    airport_share is total_flights / all(total_flights, airline)
+
+  # bar_chart { x=airline y=arr_late }
+  view: late_by_airline is {
+    group_by:
+      # label="Airline"
+      airline
+    aggregate: arr_late, total_flights
+    order_by: arr_late desc
+    limit: 14
+  }
+
+  # line_chart { x=mth y=['percent_carrier', 'percent_aircraft', 'percent_nas', 'percent_weather'] }
+  view: delay_causes_month is {
+    group_by: mth
+    aggregate:
+      percent_carrier
+      percent_aircraft
+      percent_nas
+      percent_weather
+    order_by: mth asc
+  }
+
+  # bar_chart { x=distance_band y=percent_divert }
+  view: diversion_vs_distance is {
+    group_by: distance_band
+    aggregate: percent_divert, flights_divert, total_flights
+    order_by: distance_band asc
+  }
+
+  view: busiest_airport is {
+    group_by:
+      # label="Airport"
+      origin
+      # label="Origin City"
+      origin_city
+    aggregate: total_flights, avg_dep_delay, arr_late, percent_cancelled
+    order_by: total_flights desc
+    limit: 10
+  }
+}
+
+given:
+  # label="Origin State" control=select suggest { query=state_suggest dimension=origin_state }
+  ORIGIN_STATE :: filter<string> is f''
+
+  # label="Airlines" control=multiselect suggest { query=airline_suggest dimension=airline }
+  AIRLINE :: filter<string> is f''
+
+  # label="Flight Distance (mi)" range_min=0 range_max=5100
+  DISTANCE_RANGE :: filter<number> is f''
+
+  # label="Flight Date"
+  FLIGHT_PERIOD :: filter<date> is f''
+
+query: state_suggest is flights -> {
+  where:
+    airline ~ $AIRLINE,
+    _distance ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+  group_by: origin_state
+  aggregate: total_flights
+  order_by: total_flights desc
+  limit: 100
+}
+
+query: airline_suggest is flights -> {
+  where:
+    origin_state ~ $ORIGIN_STATE,
+    _distance ~ $DISTANCE_RANGE,
+    flight_date ~ $FLIGHT_PERIOD
+  group_by: airline
+  aggregate: total_flights
+  order_by: total_flights desc
+  limit: 50
+}
